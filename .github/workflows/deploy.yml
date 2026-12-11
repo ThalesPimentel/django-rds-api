@@ -1,0 +1,76 @@
+#A cada push na branch main ele autentica na AWS, abre temporariamente a porta 22 no Security Group para o IP 
+#do GitHub Actions, busca os IPs públicos das instâncias em execução no Auto Scaling Group, 
+#roda o script de deploy via SSH em cada máquina e revoga a regra do firewall ao final
+
+name: Deploy Django no ASG 3 EC2 com Rollback
+
+on:
+  push:
+    branches:
+      - main
+
+env:
+  AWS_REGION: us-east-1
+  ASG_NAME: thales-ec2-rds-asg
+  SG_NAME: thales-ec2-rds-ec2-sg
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configurar credenciais AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Preparar chave SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key.pem
+          chmod 600 ~/.ssh/deploy_key.pem
+
+      - name: Liberar IP temporário do Runner no Security Group
+        id: sg_open
+        run: |
+          RUNNER_IP="$(curl -s https://checkip.amazonaws.com)/32"
+          SG_ID=$(aws ec2 describe-security-groups \
+            --filters "Name=group-name,Values=${{ env.SG_NAME }}" \
+            --query "SecurityGroups[0].GroupId" --output text)
+
+          aws ec2 authorize-security-group-ingress \
+            --group-id "$SG_ID" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "$RUNNER_IP"
+
+          echo "runner_ip=$RUNNER_IP" >> $GITHUB_OUTPUT
+          echo "sg_id=$SG_ID" >> $GITHUB_OUTPUT
+
+      - name: Executar git pull e deploy nas 3 instâncias do ASG
+        run: |
+          INSTANCE_IPS=$(aws ec2 describe-instances \
+            --filters "Name=tag:aws:autoscaling:groupName,Values=${{ env.ASG_NAME }}" \
+                      "Name=instance-state-name,Values=running" \
+            --query "Reservations[*].Instances[*].PublicIpAddress" \
+            --output text)
+
+          echo "Instâncias encontradas: $INSTANCE_IPS"
+
+          for IP in $INSTANCE_IPS; do
+            echo "=========================================="
+            echo "Iniciando deploy em $IP..."
+            ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key.pem ec2-user@"$IP" \
+              "bash /opt/django-rds-api/scripts/deploy_remote.sh"
+          done
+
+      - name: Revogar IP temporário do Security Group
+        if: always()
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-id "${{ steps.sg_open.outputs.sg_id }}" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "${{ steps.sg_open.outputs.runner_ip }}" || true
