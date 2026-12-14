@@ -73,6 +73,25 @@ jobs:
               python3.11 -m venv venv
             fi
             git fetch origin main
+            WSGI=$(git ls-tree -r --name-only origin/main | grep '/wsgi.py$' | head -n 1)
+            WSGI=${WSGI%.py}
+            WSGI=${WSGI//\//.}
+            printf '%s\n' \
+              '[Unit]' \
+              'Description=Gunicorn Django' \
+              'After=network.target' \
+              '[Service]' \
+              'User=ec2-user' \
+              "WorkingDirectory=$APP" \
+              'EnvironmentFile=-/etc/environment' \
+              "EnvironmentFile=-$APP/.env" \
+              "ExecStart=$APP/venv/bin/gunicorn --bind 0.0.0.0:8000 $WSGI:application" \
+              'Restart=always' \
+              '[Install]' \
+              'WantedBy=multi-user.target' |
+              sudo tee /etc/systemd/system/gunicorn-django.service >/dev/null
+            sudo systemctl daemon-reload
+            sudo systemctl enable gunicorn-django
             git show origin/main:scripts/deploy_remote.sh > /tmp/deploy_remote.sh
             bash /tmp/deploy_remote.sh < /dev/null
           EOF
