@@ -1,7 +1,3 @@
-#A cada push na branch main ele autentica na AWS, abre temporariamente a porta 22 no Security Group para o IP 
-#do GitHub Actions, busca os IPs públicos das instâncias em execução no Auto Scaling Group, 
-#roda o script de deploy via SSH em cada máquina e revoga a regra do firewall ao final
-
 name: Deploy Django no ASG 3 EC2 com Rollback
 
 on:
@@ -49,7 +45,7 @@ jobs:
           echo "runner_ip=$RUNNER_IP" >> $GITHUB_OUTPUT
           echo "sg_id=$SG_ID" >> $GITHUB_OUTPUT
 
-      - name: Executar git pull e deploy nas 3 instâncias do ASG
+      - name: Executar deploy nas instâncias do ASG
         run: |
           INSTANCE_IPS=$(aws ec2 describe-instances \
             --filters "Name=tag:aws:autoscaling:groupName,Values=${{ env.ASG_NAME }}" \
@@ -62,8 +58,20 @@ jobs:
           for IP in $INSTANCE_IPS; do
             echo "=========================================="
             echo "Iniciando deploy em $IP..."
-            ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key.pem ec2-user@"$IP" \
-              "bash /opt/django-rds-api/scripts/deploy_remote.sh"
+            ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key.pem ec2-user@"$IP" 'bash -se' <<'EOF'
+            APP=/opt/django-rds-api
+            command -v git >/dev/null || sudo dnf install -y git
+            if [ ! -d "$APP/.git" ]; then
+              sudo mkdir -p "$APP"
+              sudo chown ec2-user:ec2-user "$APP"
+              git clone https://github.com/${{ github.repository }}.git "$APP"
+            fi
+            cd "$APP"
+            [ -x venv/bin/pip ] || python3 -m venv venv
+            git fetch origin main
+            git show origin/main:scripts/deploy_remote.sh > /tmp/deploy_remote.sh
+            bash /tmp/deploy_remote.sh < /dev/null
+          EOF
           done
 
       - name: Revogar IP temporário do Security Group
