@@ -67,7 +67,11 @@ jobs:
               git clone https://github.com/${{ github.repository }}.git "$APP"
             fi
             cd "$APP"
-            [ -x venv/bin/pip ] || python3 -m venv venv
+            if ! venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+              sudo dnf install -y python3.11
+              sudo rm -rf venv
+              python3.11 -m venv venv
+            fi
             git fetch origin main
             git show origin/main:scripts/deploy_remote.sh > /tmp/deploy_remote.sh
             bash /tmp/deploy_remote.sh < /dev/null
